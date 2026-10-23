@@ -1,0 +1,157 @@
+const cron = require('node-cron');
+const WashOrder = require('../models/WashOrder');
+const {
+    sendWhatsAppMessage,
+} = require('../services/whatsappService');
+
+const startWhatsAppScheduler = () => {
+    console.log('WhatsApp scheduler started');
+
+    // Check for due notifications every minute.
+    cron.schedule('* * * * *', async () => {
+        try {
+            const now = new Date();
+
+            const orders = await WashOrder.find({
+                status: 'completed',
+                whatsappNotificationStatus: 'pending',
+                whatsappSendAt: { $lte: now },
+                phone: { $exists: true, $ne: '' },
+            })
+                .select('_id')
+                .limit(10);
+
+            for (const order of orders) {
+                try {
+                    // Claim the order to prevent duplicate sending.
+                    const claimedOrder = await WashOrder.findOneAndUpdate(
+                        {
+                            _id: order._id,
+                            status: 'completed',
+                            whatsappNotificationStatus: 'pending',
+                            whatsappSendAt: { $lte: new Date() },
+                        },
+                        {
+                            $set: {
+                                whatsappNotificationStatus: 'processing',
+                            },
+                        },
+                        { new: true }
+                    );
+
+                    if (!claimedOrder) continue;
+
+                    // Load package names and descriptions directly from MongoDB.
+                    await claimedOrder.populate([
+                        {
+                            path: 'package',
+                            select: 'name description',
+                        },
+                        {
+                            path: 'addOns',
+                            select: 'name description',
+                        },
+                    ]);
+
+                    const basePackage = claimedOrder.package;
+
+                    if (!basePackage) {
+                        throw new Error(
+                            'Base package not found for this order'
+                        );
+                    }
+
+                    // Base package details: preserve Arabic database content.
+                    const basePackageDetails = [
+                        basePackage.name,
+                        basePackage.description,
+                    ]
+                        .filter(Boolean)
+                        .join(' - ');
+
+                    // Add-ons section or promotional message.
+                    let addOnDetails;
+
+                    if (
+                        Array.isArray(claimedOrder.addOns) &&
+                        claimedOrder.addOns.length > 0
+                    ) {
+                        const selectedAddOns = claimedOrder.addOns
+                            .map((addOn) =>
+                                [
+                                    addOn.name,
+                                    addOn.description,
+                                ]
+                                    .filter(Boolean)
+                                    .join(' - ')
+                            )
+                            .filter(Boolean);
+
+                        addOnDetails = selectedAddOns.length > 0
+                            ? `✨ الباقات الإضافية اللي اخترتها:\n${selectedAddOns
+                                .map((addOn) => `• ${addOn}`)
+                                .join('\n')}`
+                            : 'المرة الجاية، متنساش تجرّب باقات إضافية عشان تدّي عربيتك عناية أكتر ❤️';
+                    } else {
+                        addOnDetails =
+                            'المرة الجاية، متنساش تجرّب باقات إضافية عشان تدّي عربيتك عناية أكتر ❤️';
+                    }
+
+                    // Send the approved WhatsApp template.
+                    const result = await sendWhatsAppMessage(
+                        claimedOrder.phone,
+                        {
+                            basePackageDetails,
+                            addOnDetails,
+                            washDetailsUrl: 'https://example.com',
+                        }
+                    );
+
+                    if (!result.messages?.[0]?.id) {
+                        throw new Error(
+                            'WhatsApp API did not return a message ID'
+                        );
+                    }
+
+                    // Mark the notification as sent to the WhatsApp API.
+                    claimedOrder.whatsappNotificationStatus = 'sent';
+                    claimedOrder.whatsappSentAt = new Date();
+
+                    await claimedOrder.save();
+
+                    console.log(
+                        'WhatsApp notification accepted by API:',
+                        result.messages[0].id,
+                        'Order:',
+                        claimedOrder._id
+                    );
+                } catch (error) {
+                    console.error(
+                        `WhatsApp failed for order ${order._id}:`,
+                        error.response?.data || error.message
+                    );
+
+                    // Reset the status so the scheduler can retry later.
+                    await WashOrder.findOneAndUpdate(
+                        {
+                            _id: order._id,
+                            whatsappNotificationStatus: 'processing',
+                        },
+                        {
+                            $set: {
+                                whatsappNotificationStatus: 'pending',
+                            },
+                        }
+                    );
+                }
+            }
+        } catch (error) {
+            console.error(
+                'WhatsApp scheduler error:',
+                error.message
+            );
+        }
+    });
+};
+
+module.exports = startWhatsAppScheduler;
