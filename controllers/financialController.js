@@ -88,6 +88,7 @@ exports.getFinancialStats = catchAsync(async (req, res, next) => {
 
     const orderDateFilter = {
         paymentStatus: 'paid',
+        status: { $ne: 'cancelled' },
 
         paidAt: {
             $exists: true,
@@ -333,6 +334,7 @@ exports.getFinancialStats = catchAsync(async (req, res, next) => {
 
     const pendingPaymentsQuery = {
         paymentStatus: 'pending',
+        status: { $ne: 'cancelled' },
     };
 
 

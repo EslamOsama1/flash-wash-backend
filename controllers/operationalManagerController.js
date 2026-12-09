@@ -4,10 +4,13 @@ const appError = require('../utils/appError');
 
 
 exports.getDashboard = catchAsync(async (req, res, next) => {
-    const washOrders = await WashOrder.find();
+    const [washOrders, completedCount] = await Promise.all([
+        WashOrder.find({ status: { $in: ['pending', 'waiting', 'washing'] } }),
+        WashOrder.countDocuments({ status: 'completed' }),
+    ]);
 
     const needsAttentionOrders = washOrders.filter(
-        order => order.needsAttention === true
+        order => order.status === 'pending' && order.needsAttention === true
     );
 
     const pendingOrders = washOrders.filter(
@@ -16,15 +19,15 @@ exports.getDashboard = catchAsync(async (req, res, next) => {
     const waitingOrders = washOrders.filter(
         order =>
             order.status === 'waiting' &&
-            order.paymentStatus === 'paid'
+            order.paymentStatus === 'paid' &&
+            !order.cancellationRequestedAt
+    );
+    const cancellationRequests = washOrders.filter(
+        order => order.status === 'waiting' && order.cancellationRequestedAt
     );
 
     const washingOrders = washOrders.filter(
         order => order.status === 'washing'
-    );
-
-    const completedOrders = washOrders.filter(
-        order => order.status === 'completed'
     );
 
     const lateOrders = washingOrders.filter(order => {
@@ -44,15 +47,43 @@ exports.getDashboard = catchAsync(async (req, res, next) => {
                 needsAttention: needsAttentionOrders.length,
                 waiting: waitingOrders.length,
                 washing: washingOrders.length,
-                completed: completedOrders.length,
+                completed: completedCount,
                 late: lateOrders.length,
             },
             pendingOrders,
             needsAttentionOrders,
             waitingOrders,
+            cancellationRequests,
             washingOrders,
         },
     });
+});
+
+exports.approveCancellation = catchAsync(async (req, res, next) => {
+    const { matchedCount } = await WashOrder.updateOne(
+        {
+            _id: req.params.id,
+            status: 'waiting',
+            cancellationRequestedAt: { $type: 'date' },
+        },
+        {
+            $set: {
+                status: 'cancelled',
+                cancellationApprovedAt: new Date(),
+                cancellationApprovedBy: req.user.id,
+            },
+        }
+    );
+
+    if (!matchedCount && !(await WashOrder.exists({
+        _id: req.params.id,
+        status: 'cancelled',
+        cancellationApprovedAt: { $type: 'date' },
+    }))) {
+        return next(new appError('الطلب مفيهوش طلب إلغاء في الانتظار.', 409));
+    }
+
+    res.status(200).json({ status: 'success' });
 });
 
 exports.confirmPayment = catchAsync(async (req, res, next) => {
@@ -74,17 +105,7 @@ exports.confirmPayment = catchAsync(async (req, res, next) => {
         );
     }
 
-    if (washOrder.paymentMethod === 'cash') {
-        washOrder.cashApprovalStatus = 'approved';
-    }
-    washOrder.needsAttention = false;
-    washOrder.attentionReason = undefined;
-    washOrder.paymentStatus = 'paid';
-    washOrder.paidAt = new Date();
-
-    washOrder.status = 'waiting';
-
-    await washOrder.save();
+    await washOrder.recordPayment({ needsAttention: true });
 
     res.status(200).json({
         status: 'success',
@@ -102,7 +123,7 @@ exports.cancelOrder = catchAsync(async (req, res, next) => {
         return next(new appError('Wash order not found', 404));
     }
 
-    if (!washOrder.needsAttention) {
+    if (washOrder.status !== 'pending' || !washOrder.needsAttention) {
         return next(
             new appError(
                 'This order does not require manual action',
@@ -118,7 +139,7 @@ exports.cancelOrder = catchAsync(async (req, res, next) => {
     washOrder.status = 'cancelled';
     washOrder.attentionReason = undefined;
 
-    await washOrder.save();
+    await washOrder.savePendingOrder();
 
     res.status(200).json({
         status: 'success',
@@ -151,7 +172,7 @@ exports.removePendingOrder = catchAsync(async (req, res, next) => {
     washOrder.attentionReason = undefined;
     washOrder.needsAttention = false;
 
-    await washOrder.save();
+    await washOrder.savePendingOrder();
 
     res.status(200).json({
         status: 'success',

@@ -4,12 +4,14 @@ const appError = require('../utils/appError')
 const Package = require('../models/Package');
 const Helper = require('../models/Helper');
 const mongoose = require('mongoose');
+const { createHash, randomBytes } = require('node:crypto');
 const { sendWhatsAppMessage } = require('../services/whatsappService');
 const multer = require('multer');
 const {
     uploadPaymentImage,
     uploadBeforeWashImage,
     uploadAfterWashImage,
+    deleteCloudinaryImage,
 } = require('../utils/cloudinary');
 const { extractPaymentData } = require('../utils/gemini');
 const BusinessSetting = require('../models/BusinessSetting');
@@ -152,7 +154,9 @@ exports.createWashOrder = catchAsync(async (req, res, next) => {
         addOnPackages.reduce((total, addOn) => total + addOn.price, 0);
 
 
+    const cancellationToken = randomBytes(32).toString('hex');
     const newOrder = await WashOrder.create({
+        cancellationTokenHash: hashCancellationToken(cancellationToken),
         customerName,
         phone,
         car,
@@ -175,12 +179,49 @@ exports.createWashOrder = catchAsync(async (req, res, next) => {
 
         totalPrice,
     });
-    res.status(201).json({
+    res.set('Cache-Control', 'no-store').status(201).json({
         status: 'success',
         data: {
-            newOrder
+            newOrder,
+            cancellationToken,
         },
     });
+});
+
+function hashCancellationToken(token) {
+    return createHash('sha256').update(token).digest('hex');
+}
+
+exports.requestCancellation = catchAsync(async (req, res, next) => {
+    const { cancellationToken } = req.body || {};
+    if (typeof cancellationToken !== 'string' || !/^[a-f0-9]{64}$/.test(cancellationToken)) {
+        return next(new appError('تعذر التحقق من ملكية الطلب. تواصل مع الإدارة لإلغائه.', 403));
+    }
+
+    const ownership = {
+        _id: req.params.id,
+        cancellationTokenHash: hashCancellationToken(cancellationToken),
+    };
+    let washOrder = await WashOrder.findOneAndUpdate(
+        { ...ownership, status: 'waiting', cancellationRequestedAt: null },
+        { $set: { cancellationRequestedAt: new Date() } },
+        { returnDocument: 'after' }
+    );
+
+    if (!washOrder) {
+        washOrder = await WashOrder.findOne(ownership);
+        if (!washOrder) {
+            return next(new appError('تعذر التحقق من ملكية الطلب. تواصل مع الإدارة لإلغائه.', 403));
+        }
+        if (!washOrder.cancellationRequestedAt) {
+            const message = ['washing', 'completed'].includes(washOrder.status)
+                ? 'الغسيل بدأ بالفعل ومبقاش ممكن تلغي الطلب.'
+                : 'حالة الطلب الحالية لا تسمح بطلب الإلغاء.';
+            return next(new appError(message, 409));
+        }
+    }
+
+    res.status(200).json({ status: 'success', data: { washOrder } });
 });
 
 exports.getWashOrder = catchAsync(async (req, res, next) => {
@@ -198,6 +239,45 @@ exports.getWashOrder = catchAsync(async (req, res, next) => {
     });
 });
 
+
+const normalizeDigits = (value) =>
+    String(value)
+        .replace(/[٠-٩]/g, digit => '٠١٢٣٤٥٦٧٨٩'.indexOf(digit))
+        .replace(/[۰-۹]/g, digit => '۰۱۲۳۴۵۶۷۸۹'.indexOf(digit))
+        .trim();
+
+const normalizePaymentReference = (reference) => {
+    if (typeof reference !== 'string') return undefined;
+    const normalized = normalizeDigits(reference).replace(/[\s-]/g, '').toUpperCase();
+    return /^[A-Z0-9]{1,64}$/.test(normalized) && /\d/.test(normalized)
+        ? normalized
+        : undefined;
+};
+
+const successfulPaymentStatuses = new Set([
+    'success', 'successful', 'succeeded', 'completed', 'transaction successful',
+    'ناجح', 'ناجحة', 'تم بنجاح', 'تم التحويل بنجاح', 'تمت العملية بنجاح',
+]);
+
+const cairoClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+});
+
+const toUtcMillis = (year, month, day, hour, minute, second = 0) => {
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    date.setUTCHours(hour, minute, second, 0);
+    return date.getTime();
+};
+
+const cairoWallTime = (instant) => {
+    const parts = Object.fromEntries(cairoClock.formatToParts(instant)
+        .map(({ type, value }) => [type, Number(value)]));
+    return toUtcMillis(parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second);
+};
 
 const parseArabicTransactionDate = (date, time) => {
     if (!date || !time) return null;
@@ -247,16 +327,6 @@ const parseArabicTransactionDate = (date, time) => {
         december: 12,
     };
 
-    const normalizeDigits = (value) =>
-        String(value)
-            .replace(/[٠-٩]/g, (digit) =>
-                '٠١٢٣٤٥٦٧٨٩'.indexOf(digit)
-            )
-            .replace(/[۰-۹]/g, (digit) =>
-                '۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)
-            )
-            .trim();
-
     const normalizedDate = normalizeDigits(date);
 
     // Supports: 22 أكتوبر 2026, 04 Oct 2026, 04 October 2026
@@ -271,7 +341,7 @@ const parseArabicTransactionDate = (date, time) => {
     const year = Number(yearText);
     const month = months[monthText.toLowerCase()];
 
-    if (!month || day < 1 || day > 31) return null;
+    if (!month || year < 1 || day < 1 || day > 31) return null;
 
     const normalizedTime = normalizeDigits(time);
 
@@ -300,26 +370,18 @@ const parseArabicTransactionDate = (date, time) => {
         return null;
     }
 
-    const parsedDate = new Date(
-        year,
-        month - 1,
-        day,
-        hours,
-        minutes,
-        0,
-        0
-    );
+    const wallTime = toUtcMillis(year, month, day, hours, minutes);
+    const calendarDate = new Date(wallTime);
+    if (calendarDate.getUTCMonth() !== month - 1 || calendarDate.getUTCDate() !== day) return null;
 
-    // Reject invalid calendar dates.
-    if (
-        parsedDate.getFullYear() !== year ||
-        parsedDate.getMonth() !== month - 1 ||
-        parsedDate.getDate() !== day
-    ) {
-        return null;
-    }
-
-    return parsedDate;
+    // Test offsets on both sides of a possible DST change. A skipped wall time
+    // has no matching instant, and a repeated wall time has two.
+    const dayMs = 24 * 60 * 60 * 1000;
+    const offsets = new Set([wallTime - dayMs, wallTime + dayMs]
+        .map(instant => cairoWallTime(instant) - instant));
+    const matches = [...offsets].map(offset => wallTime - offset)
+        .filter(instant => cairoWallTime(instant) === wallTime);
+    return matches.length === 1 ? new Date(matches[0]) : null;
 };
 
 
@@ -329,6 +391,15 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
     if (!washOrder) {
         return next(new appError('Wash order not found', 404));
     }
+
+    const sendCurrentOrder = (order, { message, paymentData } = {}) => res.status(200).json({
+        status: 'success',
+        message,
+        data: { washOrder: order, paymentData },
+    });
+    const paymentAlreadySubmitted = (order) => order?.paymentStatus === 'paid' ||
+        (order?.status === 'pending' && order.needsAttention);
+    if (paymentAlreadySubmitted(washOrder)) return sendCurrentOrder(washOrder);
 
     if (washOrder.status !== 'pending') {
         return next(
@@ -345,6 +416,20 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
         return next(new appError('Invalid payment method', 400));
     }
 
+    // Keep the evidence immutable once a receipt enters manual review.
+    const unsubmitted = { needsAttention: { $ne: true } };
+    const saveSubmission = async (save) => {
+        try {
+            return await save();
+        } catch (error) {
+            if (error.statusCode === 409 && error.code !== 'DUPLICATE_TRANSFER') {
+                const current = await WashOrder.findById(req.params.id);
+                if (paymentAlreadySubmitted(current)) return current;
+            }
+            throw error;
+        }
+    };
+
     // Cash requires manager approval.
     if (paymentMethod === 'cash') {
         washOrder.paymentMethod = 'cash';
@@ -355,13 +440,10 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
             'Cash payment requires manager approval';
         washOrder.status = 'pending';
 
-        await washOrder.save();
-
-        return res.status(200).json({
-            status: 'success',
-            message: 'Cash payment is pending manager approval',
-            data: { washOrder },
-        });
+        const saved = await saveSubmission(() => washOrder.savePendingOrder(unsubmitted));
+        return sendCurrentOrder(saved, saved === washOrder
+            ? { message: 'Cash payment is pending manager approval' }
+            : undefined);
     }
 
     if (!req.file) {
@@ -373,14 +455,13 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
     const result = await uploadPaymentImage(req.file.buffer);
     washOrder.paymentScreenshot = result.secure_url;
 
-    const paymentData = await extractPaymentData(
-        req.file.buffer,
-        req.file.mimetype
-    );
-
-    console.log('========== EXTRACTED PAYMENT DATA ==========');
-    console.log(JSON.stringify(paymentData, null, 2));
-    console.log('========== END PAYMENT DATA ==========');
+    let paymentData;
+    try {
+        paymentData = await extractPaymentData(req.file.buffer, req.file.mimetype);
+    } catch {
+        paymentData = null;
+    }
+    washOrder.paymentReference = normalizePaymentReference(paymentData?.transactionId);
 
     // Helper: normalize phone/account values for comparison.
     const normalizeValue = (value) =>
@@ -391,21 +472,27 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
         washOrder.needsAttention = true;
         washOrder.attentionReason = reason;
         washOrder.paymentStatus = 'pending';
+        washOrder.paidAt = undefined;
         washOrder.paymentMethod = paymentMethod;
         washOrder.cashApprovalStatus = 'not_required';
         washOrder.status = 'pending';
 
-        await washOrder.save();
-
-        return res.status(200).json({
-            status: 'success',
-            message: 'Payment requires manual review',
-            data: {
-                washOrder,
-                paymentData,
-            },
-        });
+        const saved = await saveSubmission(() => washOrder.savePendingOrder(unsubmitted));
+        return sendCurrentOrder(saved, saved === washOrder
+            ? { message: 'Payment requires manual review', paymentData }
+            : undefined);
     };
+
+    if (!paymentData) return requireReview('Payment receipt details could not be read');
+    const receiptStatus = typeof paymentData.status === 'string'
+        ? paymentData.status.trim().replace(/\s+/g, ' ').toLowerCase()
+        : '';
+    if (!successfulPaymentStatuses.has(receiptStatus)) {
+        return requireReview('Payment receipt does not explicitly show a successful transaction');
+    }
+    if (!washOrder.paymentReference) {
+        return requireReview('A usable transfer reference could not be read from the payment receipt');
+    }
 
     // 1. Validate amount.
     const amount = Number(paymentData?.amount);
@@ -466,7 +553,7 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
         Number.isNaN(transactionDate.getTime())
     ) {
         return await requireReview(
-            'Transaction date or time could not be parsed'
+            'Transaction date or time is invalid or ambiguous in Cairo'
         );
     }
 
@@ -481,23 +568,15 @@ exports.submitPayment = catchAsync(async (req, res, next) => {
 
 
     // All configured checks passed.
-    washOrder.needsAttention = false;
-    washOrder.attentionReason = undefined;
     washOrder.paymentMethod = paymentMethod;
     washOrder.cashApprovalStatus = 'not_required';
-    washOrder.paymentStatus = 'paid';
-    washOrder.paidAt = new Date();
-    washOrder.status = 'waiting';
-
-    await washOrder.save();
-
-    return res.status(200).json({
-        status: 'success',
-        data: {
-            washOrder,
-            paymentData,
-        },
-    });
+    try {
+        const saved = await saveSubmission(() => washOrder.recordPayment(unsubmitted));
+        return sendCurrentOrder(saved, saved === washOrder ? { paymentData } : undefined);
+    } catch (error) {
+        if (error.code === 'DUPLICATE_TRANSFER') return requireReview(error.message);
+        throw error;
+    }
 });
 
 
@@ -612,6 +691,7 @@ exports.getWaitingOrders = catchAsync(async (req, res, next) => {
     const washOrders = await WashOrder.find({
         status: 'waiting',
         paymentStatus: 'paid',
+        cancellationRequestedAt: null,
     }).sort({ createdAt: 1 });
 
     res.status(200).json({
@@ -624,11 +704,15 @@ exports.getWaitingOrders = catchAsync(async (req, res, next) => {
 })
 
 exports.startWash = catchAsync(async (req, res, next) => {
-    const washOrder = await WashOrder.findById(req.params.id);
+    const eligibleOrder = {
+        _id: req.params.id,
+        status: 'waiting',
+        paymentStatus: 'paid',
+        cancellationRequestedAt: null,
+    };
+    const unavailable = new appError('الطلب لم يعد متاح للغسيل. حدّث قائمة الانتظار.', 409);
 
-    if (!washOrder) {
-        return next(new appError('Wash order not found', 404));
-    }
+    if (!(await WashOrder.exists(eligibleOrder))) return next(unavailable);
 
     if (!req.files || req.files.length !== 2) {
         return next(
@@ -643,19 +727,44 @@ exports.startWash = catchAsync(async (req, res, next) => {
     }
 
 
-    const beforePhotos = await Promise.all(
-        req.files.map(async (file) => {
-            const result = await uploadBeforeWashImage(file.buffer);
-            return result.secure_url;
-        })
+    const uploads = await Promise.allSettled(
+        req.files.map(file => uploadBeforeWashImage(file.buffer))
     );
+    const photos = uploads.filter(upload => upload.status === 'fulfilled')
+        .map(upload => upload.value);
+    const cleanupPhotos = async () => {
+        const results = await Promise.allSettled(
+            photos.map(photo => deleteCloudinaryImage(photo.public_id))
+        );
+        for (const result of results) {
+            if (result.status === 'rejected') {
+                console.error('Could not delete unused before-wash photo:', result.reason);
+            }
+        }
+    };
 
-    washOrder.worker = req.user.id;
-    washOrder.beforePhotos = beforePhotos;
-    washOrder.startedAt = new Date();
-    washOrder.status = 'washing';
+    const failedUpload = uploads.find(upload => upload.status === 'rejected');
+    if (failedUpload) {
+        await cleanupPhotos();
+        throw failedUpload.reason;
+    }
 
-    await washOrder.save();
+    const washOrder = await WashOrder.findOneAndUpdate(
+        eligibleOrder,
+        {
+            $set: {
+                worker: req.user.id,
+                beforePhotos: photos.map(photo => photo.secure_url),
+                startedAt: new Date(),
+                status: 'washing',
+            },
+        },
+        { returnDocument: 'after' }
+    );
+    if (!washOrder) {
+        await cleanupPhotos();
+        return next(unavailable);
+    }
 
     res.status(200).json({
         status: 'success',
@@ -690,9 +799,9 @@ exports.finishWash = catchAsync(async (req, res, next) => {
         );
     }
 
-    if (washOrder.status === 'completed') {
+    if (washOrder.status !== 'washing') {
         return next(
-            new appError('This wash order is already completed', 400)
+            new appError('Only an active wash can be completed', 409)
         );
     }
 
@@ -741,7 +850,7 @@ exports.approvePayment = catchAsync(async (req, res, next) => {
         return next(new appError('Wash order not found', 404));
     }
 
-    if (!washOrder.needsAttention) {
+    if (washOrder.status !== 'pending' || !washOrder.needsAttention) {
         return next(
             new appError('This order does not require manual review', 400)
         );
@@ -757,13 +866,7 @@ exports.approvePayment = catchAsync(async (req, res, next) => {
         );
     }
 
-    washOrder.needsAttention = false;
-    washOrder.attentionReason = undefined;
-    washOrder.paymentStatus = 'paid';
-    washOrder.paidAt = new Date();
-    washOrder.status = 'waiting';
-
-    await washOrder.save();
+    await washOrder.recordPayment({ needsAttention: true });
 
     res.status(200).json({
         status: 'success',
@@ -781,7 +884,7 @@ exports.rejectPayment = catchAsync(async (req, res, next) => {
         return next(new appError('Wash order not found', 404));
     }
 
-    if (!washOrder.needsAttention) {
+    if (washOrder.status !== 'pending' || !washOrder.needsAttention) {
         return next(
             new appError(
                 'This order does not require manual review',
@@ -792,10 +895,11 @@ exports.rejectPayment = catchAsync(async (req, res, next) => {
 
     washOrder.needsAttention = false;
     washOrder.attentionReason = 'Payment rejected by manager';
+    if (washOrder.paymentMethod === 'cash') washOrder.cashApprovalStatus = 'rejected';
     washOrder.paymentStatus = 'pending';
     washOrder.status = 'cancelled';
 
-    await washOrder.save();
+    await washOrder.savePendingOrder();
 
     res.status(200).json({
         status: 'success',

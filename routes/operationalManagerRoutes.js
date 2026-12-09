@@ -16,6 +16,13 @@ operationalManagerRouter
         operationalManagerController.getDashboard
     );
 
+operationalManagerRouter.patch(
+    '/orders/:id/cancellation-request/approve',
+    protect,
+    restrictTo('admin', 'operational_manager'),
+    operationalManagerController.approveCancellation
+);
+
 // All remaining routes: Operational Manager only
 operationalManagerRouter.use(protect);
 operationalManagerRouter.use(

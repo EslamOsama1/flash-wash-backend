@@ -55,11 +55,11 @@ washOrderRouter
 // Admin - Manual Payment Review
 washOrderRouter
     .route('/:id/payment/approve')
-    .patch(washOrderController.approvePayment);
+    .patch(protect, restrictTo('admin', 'operational_manager'), washOrderController.approvePayment);
 
 washOrderRouter
     .route('/:id/payment/reject')
-    .patch(washOrderController.rejectPayment);
+    .patch(protect, restrictTo('admin', 'operational_manager'), washOrderController.rejectPayment);
 
 
 washOrderRouter.get(
@@ -68,6 +68,10 @@ washOrderRouter.get(
     requireAttendance,
     washOrderController.getMyActiveWash
 );
+
+washOrderRouter
+    .route('/:id/cancellation-request')
+    .post(washOrderController.requestCancellation);
 
 washOrderRouter
     .route('/:id')

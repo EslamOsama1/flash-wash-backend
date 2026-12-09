@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const appError = require('../utils/appError');
 
 const washOrderSchema = new mongoose.Schema(
     {
@@ -106,6 +107,11 @@ const washOrderSchema = new mongoose.Schema(
         paymentScreenshot: {
             type: String,
         },
+        paymentReference: {
+            type: String,
+            select: false,
+            transform: () => undefined,
+        },
         status: {
             type: String,
             enum: ['pending', 'waiting', 'washing', 'completed', 'cancelled'],
@@ -153,6 +159,19 @@ const washOrderSchema = new mongoose.Schema(
 
         afterPhotos: [String],
 
+        cancellationTokenHash: {
+            type: String,
+            select: false,
+            transform: () => undefined,
+        },
+        cancellationRequestedAt: Date,
+        cancellationApprovedAt: Date,
+        cancellationApprovedBy: {
+            type: mongoose.Schema.ObjectId,
+            ref: 'Admin',
+            select: false,
+        },
+
         startedAt: Date,
 
         completedAt: Date,
@@ -190,6 +209,51 @@ washOrderSchema.pre(/^find/, function () {
         select: "name"
     });
 })
+
+washOrderSchema.index(
+    { paymentMethod: 1, paymentReference: 1 },
+    {
+        name: 'unique_paid_transfer',
+        unique: true,
+        partialFilterExpression: {
+            paymentStatus: 'paid',
+            paymentReference: { $type: 'string' },
+        },
+    }
+);
+
+washOrderSchema.methods.savePendingOrder = async function (conditions = {}) {
+    this.$where = { ...conditions, status: 'pending' };
+    try {
+        return await this.save();
+    } catch (error) {
+        if (error instanceof mongoose.Error.DocumentNotFoundError ||
+            error instanceof mongoose.Error.VersionError) {
+            throw new appError('This order is no longer pending', 409);
+        }
+        throw error;
+    }
+};
+
+washOrderSchema.methods.recordPayment = async function (conditions) {
+    this.needsAttention = false;
+    this.attentionReason = undefined;
+    this.paymentStatus = 'paid';
+    this.paidAt = new Date();
+    this.status = 'waiting';
+    if (this.paymentMethod === 'cash') this.cashApprovalStatus = 'approved';
+
+    try {
+        return await this.savePendingOrder(conditions);
+    } catch (error) {
+        if (error.code === 11000 && error.keyPattern?.paymentReference === 1) {
+            const duplicate = new appError('This transfer reference is already recorded for another order', 409);
+            duplicate.code = 'DUPLICATE_TRANSFER';
+            throw duplicate;
+        }
+        throw error;
+    }
+};
 
 const WashOrder = mongoose.model('WashOrder', washOrderSchema);
 

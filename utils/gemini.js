@@ -40,6 +40,7 @@ Return ONLY valid JSON using this exact structure:
 Rules:
 
 Do not guess or invent information.
+Copy transactionId as text exactly as shown, preserving leading zeros. Use null if the reference is unreadable.
 If a field is not visible or cannot be read clearly, return null.
 amount must be a number without currency symbols.
 Extract only information that is actually visible in the screenshot.
