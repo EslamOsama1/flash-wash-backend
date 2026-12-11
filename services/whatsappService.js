@@ -10,7 +10,7 @@ const sendWhatsAppMessage = async (
     {
         basePackageDetails,
         addOnDetails,
-        washDetailsUrl = 'https://example.com',
+        washDetailsUrl,
     }
 ) => {
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -26,6 +26,10 @@ const sendWhatsAppMessage = async (
 
     if (!basePackageDetails) {
         throw new Error('Base package details are missing');
+    }
+
+    if (!washDetailsUrl) {
+        throw new Error('Wash details URL is missing');
     }
 
     let phone = String(to).replace(/\D/g, '');

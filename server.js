@@ -11,8 +11,9 @@ mongoose.connect(DB)
     .then(() => {
         console.log('DB connection successfully')
 
-        // Start WhatsApp scheduler after DB connection 
-        startWhatsAppScheduler();
+        if (process.env.WHATSAPP_SCHEDULER_ENABLED === 'true') {
+            startWhatsAppScheduler();
+        }
         app.listen(PORT, () => {
             console.log(`Server running on port ${PORT}`)
         })

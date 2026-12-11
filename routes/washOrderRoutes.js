@@ -77,10 +77,10 @@ washOrderRouter
     .route('/:id')
     .get(washOrderController.getWashOrder);
 
-washOrderRouter.post(
-    '/:id/rating',
-    washOrderController.submitRating
-);
+washOrderRouter
+    .route('/:id/rating')
+    .get(washOrderController.getRatingDetails)
+    .post(washOrderController.submitRating);
 
 
 

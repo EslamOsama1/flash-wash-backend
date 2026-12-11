@@ -5,7 +5,6 @@ const Package = require('../models/Package');
 const Helper = require('../models/Helper');
 const mongoose = require('mongoose');
 const { createHash, randomBytes } = require('node:crypto');
-const { sendWhatsAppMessage } = require('../services/whatsappService');
 const multer = require('multer');
 const {
     uploadPaymentImage,
@@ -824,10 +823,13 @@ exports.finishWash = catchAsync(async (req, res, next) => {
     washOrder.completedAt = new Date();
     washOrder.status = 'completed';
 
-    // Schedule WhatsApp notification after 10 minutes
-    washOrder.whatsappSendAt = new Date(
-        Date.now() + 10 * 60 * 1000
-    );
+    const configuredDelay = Number(process.env.WHATSAPP_DELAY_MINUTES);
+    const completedAt = washOrder.completedAt.getTime();
+    const configuredSendAt = new Date(completedAt + configuredDelay * 60 * 1000);
+    washOrder.whatsappSendAt = Number.isInteger(configuredDelay) && configuredDelay >= 1 &&
+        !Number.isNaN(configuredSendAt.getTime())
+        ? configuredSendAt
+        : new Date(completedAt + 10 * 60 * 1000);
 
     washOrder.whatsappNotificationStatus = 'pending';
 
@@ -910,57 +912,77 @@ exports.rejectPayment = catchAsync(async (req, res, next) => {
     });
 });
 
-exports.submitRating = async (req, res, next) => {
-    try {
-        const { rating, feedback } = req.body;
+const ratingDetailsFields = '_id status beforePhotos afterPhotos rating feedback ratedAt';
 
-        if (!rating || rating < 1 || rating > 5) {
-            return res.status(400).json({
-                status: 'fail',
-                message: 'Rating must be between 1 and 5',
-            });
-        }
+const ratingDetails = ({ _id, status, beforePhotos, afterPhotos, rating, feedback, ratedAt }) => ({
+    _id,
+    status,
+    beforePhotos,
+    afterPhotos,
+    rating,
+    feedback,
+    ratedAt,
+});
 
-        const washOrder = await WashOrder.findById(req.params.id);
-
-        if (!washOrder) {
-            return res.status(404).json({
-                status: 'fail',
-                message: 'Wash order not found',
-            });
-        }
-
-        if (washOrder.status !== 'completed') {
-            return res.status(400).json({
-                status: 'fail',
-                message: 'You can rate only completed orders',
-            });
-        }
-
-        if (washOrder.rating) {
-            return res.status(400).json({
-                status: 'fail',
-                message: 'This order has already been rated',
-            });
-        }
-
-        washOrder.rating = Number(rating);
-        washOrder.feedback = feedback?.trim() || undefined;
-        washOrder.ratedAt = new Date();
-
-        await washOrder.save();
-
-        res.status(200).json({
-            status: 'success',
-            message: 'Rating submitted successfully',
-            data: {
-                order: washOrder,
-            },
-        });
-    } catch (err) {
-        next(err);
+exports.getRatingDetails = catchAsync(async (req, res, next) => {
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+        return next(new appError('Invalid wash order ID', 400));
     }
-};
+
+    const washOrder = await WashOrder.findOne({
+        _id: req.params.id,
+        status: 'completed',
+    }).select(ratingDetailsFields);
+
+    if (!washOrder) {
+        return next(new appError('Completed wash order not found', 404));
+    }
+
+    res.status(200).json({
+        status: 'success',
+        data: { washOrder: ratingDetails(washOrder) },
+    });
+});
+
+exports.submitRating = catchAsync(async (req, res, next) => {
+    const { rating, feedback } = req.body ?? {};
+
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+        return next(new appError('Invalid wash order ID', 400));
+    }
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return next(new appError('Rating must be an integer between 1 and 5', 400));
+    }
+
+    if (feedback !== undefined && (typeof feedback !== 'string' || feedback.length > 500)) {
+        return next(new appError('Feedback must be a string of at most 500 characters', 400));
+    }
+
+    const washOrder = await WashOrder.findOneAndUpdate(
+        { _id: req.params.id, status: 'completed', rating: null },
+        { $set: { rating, feedback: feedback?.trim() || '', ratedAt: new Date() } },
+        { returnDocument: 'after', runValidators: true }
+    ).select('_id status rating ratedAt');
+
+    if (!washOrder) {
+        const existingOrder = await WashOrder.findById(req.params.id).select('status');
+        if (!existingOrder) {
+            return next(new appError('Wash order not found', 404));
+        }
+        if (existingOrder.status !== 'completed') {
+            return next(new appError('You can rate only completed orders', 400));
+        }
+        return next(new appError('This order has already been rated', 409));
+    }
+
+    const { _id, status, rating: savedRating, ratedAt } = washOrder;
+    res.status(200).json({
+        status: 'success',
+        message: 'Rating submitted successfully',
+        data: { order: { _id, status, rating: savedRating, ratedAt } },
+    });
+});
 
 exports.getOrderHistory = catchAsync(async (req, res, next) => {
     const { month } = req.query;

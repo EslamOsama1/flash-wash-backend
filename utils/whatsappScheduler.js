@@ -5,6 +5,24 @@ const {
 } = require('../services/whatsappService');
 
 const startWhatsAppScheduler = () => {
+    const configuredUrl = process.env.FRONTEND_URL;
+    let frontendUrl;
+
+    try {
+        const url = new URL(configuredUrl);
+        if (
+            !['http:', 'https:'].includes(url.protocol) ||
+            url.username || url.password ||
+            url.pathname !== '/' || url.search || url.hash
+        ) {
+            throw new Error('Expected an HTTP(S) origin');
+        }
+        frontendUrl = url.origin;
+    } catch {
+        console.error('WhatsApp scheduler disabled: FRONTEND_URL must be a valid HTTP(S) origin');
+        return;
+    }
+
     console.log('WhatsApp scheduler started');
 
     // Check for due notifications every minute.
@@ -103,7 +121,7 @@ const startWhatsAppScheduler = () => {
                         {
                             basePackageDetails,
                             addOnDetails,
-                            washDetailsUrl: 'https://example.com',
+                            washDetailsUrl: `${frontendUrl}/rating/${claimedOrder._id}`,
                         }
                     );
 
