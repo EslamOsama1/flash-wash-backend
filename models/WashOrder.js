@@ -182,7 +182,7 @@ const washOrderSchema = new mongoose.Schema(
 
         whatsappNotificationStatus: {
             type: String,
-            enum: ['pending', 'processing', 'sent'],
+            enum: ['pending', 'processing', 'sent', 'invalid_recipient'],
             default: 'pending',
         },
     },

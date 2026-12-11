@@ -2,7 +2,15 @@ const cron = require('node-cron');
 const WashOrder = require('../models/WashOrder');
 const {
     sendWhatsAppMessage,
+    InvalidWhatsAppRecipientError,
 } = require('../services/whatsappService');
+
+const maskPhone = (phone) => {
+    const digits = typeof phone === 'string'
+        ? phone.replace(/[^0-9\u0660-\u0669\u06f0-\u06f9]/g, '')
+        : '';
+    return digits.length > 4 ? `***${digits.slice(-4)}` : '***';
+};
 
 const startWhatsAppScheduler = () => {
     const configuredUrl = process.env.FRONTEND_URL;
@@ -34,15 +42,15 @@ const startWhatsAppScheduler = () => {
                 status: 'completed',
                 whatsappNotificationStatus: 'pending',
                 whatsappSendAt: { $lte: now },
-                phone: { $exists: true, $ne: '' },
             })
                 .select('_id')
                 .limit(10);
 
             for (const order of orders) {
+                let claimedOrder;
                 try {
                     // Claim the order to prevent duplicate sending.
-                    const claimedOrder = await WashOrder.findOneAndUpdate(
+                    claimedOrder = await WashOrder.findOneAndUpdate(
                         {
                             _id: order._id,
                             status: 'completed',
@@ -141,15 +149,19 @@ const startWhatsAppScheduler = () => {
                         'WhatsApp notification accepted by API:',
                         result.messages[0].id,
                         'Order:',
-                        claimedOrder._id
+                        claimedOrder._id,
+                        'Recipient:',
+                        maskPhone(claimedOrder.phone)
                     );
                 } catch (error) {
+                    const invalidRecipient = error instanceof InvalidWhatsAppRecipientError;
                     console.error(
                         `WhatsApp failed for order ${order._id}:`,
-                        error.response?.data || error.message
+                        error.message,
+                        'Recipient:',
+                        maskPhone(claimedOrder?.phone)
                     );
 
-                    // Reset the status so the scheduler can retry later.
                     await WashOrder.findOneAndUpdate(
                         {
                             _id: order._id,
@@ -157,7 +169,9 @@ const startWhatsAppScheduler = () => {
                         },
                         {
                             $set: {
-                                whatsappNotificationStatus: 'pending',
+                                whatsappNotificationStatus: invalidRecipient
+                                    ? 'invalid_recipient'
+                                    : 'pending',
                             },
                         }
                     );

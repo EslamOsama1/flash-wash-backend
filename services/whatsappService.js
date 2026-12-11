@@ -5,6 +5,13 @@ const sanitizeTemplateText = (value) => {
         .trim();
 };
 
+class InvalidWhatsAppRecipientError extends Error {
+    constructor() {
+        super('Expected a valid Egyptian mobile number');
+        this.name = 'InvalidWhatsAppRecipientError';
+    }
+}
+
 const sendWhatsAppMessage = async (
     to,
     {
@@ -13,15 +20,19 @@ const sendWhatsAppMessage = async (
         washDetailsUrl,
     }
 ) => {
+    const compact = typeof to === 'string' ? to
+        .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+        .replace(/[\u06f0-\u06f9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+        .replace(/[\s()-]/g, '') : '';
+    const mobile = /^(?:0|(?:\+|00)?20)?(1[0125][0-9]{8})$/.exec(compact);
+    if (!mobile) throw new InvalidWhatsAppRecipientError();
+
+    const phone = `20${mobile[1]}`;
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
 
     if (!token || !phoneNumberId) {
         throw new Error('WhatsApp configuration is missing');
-    }
-
-    if (!to) {
-        throw new Error('Customer phone number is missing');
     }
 
     if (!basePackageDetails) {
@@ -30,12 +41,6 @@ const sendWhatsAppMessage = async (
 
     if (!washDetailsUrl) {
         throw new Error('Wash details URL is missing');
-    }
-
-    let phone = String(to).replace(/\D/g, '');
-
-    if (phone.startsWith('0')) {
-        phone = `20${phone.substring(1)}`;
     }
 
     const response = await fetch(
@@ -87,13 +92,12 @@ const sendWhatsAppMessage = async (
     if (!response.ok) {
         console.error('WhatsApp API Error Details:', {
             status: response.status,
-            error: data.error,
+            code: data.error?.code,
+            subcode: data.error?.error_subcode,
+            traceId: data.error?.fbtrace_id,
         });
 
-        throw new Error(
-            `WhatsApp API Error (${response.status}): ${data.error?.message || 'Unknown error'
-            }`
-        );
+        throw new Error(`WhatsApp API Error (${response.status})`);
     }
 
     console.log('WhatsApp message accepted:', data.messages?.[0]?.id);
@@ -101,4 +105,4 @@ const sendWhatsAppMessage = async (
     return data;
 };
 
-module.exports = { sendWhatsAppMessage };
+module.exports = { sendWhatsAppMessage, InvalidWhatsAppRecipientError };
