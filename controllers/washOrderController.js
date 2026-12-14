@@ -1,3 +1,4 @@
+const { checkoutIdentity, replayOrder } = require('../utils/checkout');
 const WashOrder = require('../models/WashOrder');
 const catchAsync = require('../utils/catchAsync');
 const appError = require('../utils/appError')
@@ -93,6 +94,16 @@ exports.createWashOrder = catchAsync(async (req, res, next) => {
         helper: helperId,
     } = req.body;
 
+    const identity = checkoutIdentity(req.body);
+    const cancellationToken = identity?.cancellationToken ?? randomBytes(32).toString('hex');
+    const respond = (newOrder, status) => res.set('Cache-Control', 'no-store').status(status).json({
+        status: 'success', data: { newOrder, cancellationToken },
+    });
+    if (identity) {
+        const previous = await replayOrder(WashOrder, identity);
+        if (previous) return respond(previous, 200);
+    }
+
     const basePackage = await Package.findOne({ _id: packageId, type: 'base', isActive: true, });
 
     if (!basePackage) {
@@ -153,8 +164,16 @@ exports.createWashOrder = catchAsync(async (req, res, next) => {
         addOnPackages.reduce((total, addOn) => total + addOn.price, 0);
 
 
-    const cancellationToken = randomBytes(32).toString('hex');
-    const newOrder = await WashOrder.create({
+    if (identity && req.body.expectedTotal !== totalPrice) {
+        return res.status(409).json({
+            code: 'PRICE_CHANGED', totalPrice, packagePrice: basePackage.price,
+            addOns: addOnPackages.map(({ _id, price }) => ({ _id, price })),
+        });
+    }
+
+    const fields = {
+        checkoutHash: identity?.checkoutHash,
+        checkoutProof: identity?.checkoutProof,
         cancellationTokenHash: hashCancellationToken(cancellationToken),
         customerName,
         phone,
@@ -177,14 +196,16 @@ exports.createWashOrder = catchAsync(async (req, res, next) => {
         cafeCommission: businessSettings.cafeCommission,
 
         totalPrice,
-    });
-    res.set('Cache-Control', 'no-store').status(201).json({
-        status: 'success',
-        data: {
-            newOrder,
-            cancellationToken,
-        },
-    });
+    };
+    try {
+        return respond(await WashOrder.create(fields), 201);
+    } catch (error) {
+        if (identity && error.code === 11000) {
+            const winner = await replayOrder(WashOrder, identity);
+            if (winner) return respond(winner, 200);
+        }
+        throw error;
+    }
 });
 
 function hashCancellationToken(token) {

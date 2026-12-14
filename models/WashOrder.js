@@ -1,3 +1,4 @@
+const { indexOptions } = require('../utils/checkout');
 const mongoose = require('mongoose');
 const appError = require('../utils/appError');
 
@@ -159,6 +160,8 @@ const washOrderSchema = new mongoose.Schema(
 
         afterPhotos: [String],
 
+        checkoutHash: { type: String, select: false, immutable: true, transform: () => undefined },
+        checkoutProof: { type: String, select: false, immutable: true, transform: () => undefined },
         cancellationTokenHash: {
             type: String,
             select: false,
@@ -209,6 +212,8 @@ washOrderSchema.pre(/^find/, function () {
         select: "name"
     });
 })
+
+washOrderSchema.index({ checkoutHash: 1 }, indexOptions);
 
 washOrderSchema.index(
     { paymentMethod: 1, paymentReference: 1 },

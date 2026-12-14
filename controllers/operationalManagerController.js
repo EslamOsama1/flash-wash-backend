@@ -3,14 +3,21 @@ const catchAsync = require('../utils/catchAsync');
 const appError = require('../utils/appError');
 
 
+const attentionFilter = { status: 'pending', needsAttention: true };
+
 exports.getDashboard = catchAsync(async (req, res, next) => {
+    if (req.query.attentionOnly === '1') {
+        const needsAttention = await WashOrder.countDocuments(attentionFilter);
+        return res.status(200).json({ status: 'success', data: { stats: { needsAttention } } });
+    }
+
     const [washOrders, completedCount] = await Promise.all([
         WashOrder.find({ status: { $in: ['pending', 'waiting', 'washing'] } }),
         WashOrder.countDocuments({ status: 'completed' }),
     ]);
 
     const needsAttentionOrders = washOrders.filter(
-        order => order.status === 'pending' && order.needsAttention === true
+        order => order.status === attentionFilter.status && order.needsAttention === attentionFilter.needsAttention
     );
 
     const pendingOrders = washOrders.filter(
