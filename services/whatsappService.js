@@ -100,9 +100,7 @@ const sendWhatsAppMessage = async (
         throw new Error(`WhatsApp API Error (${response.status})`);
     }
 
-    console.log('WhatsApp message accepted:', data.messages?.[0]?.id);
-
-    return data;
+    return { ...data, recipientPhone: phone };
 };
 
 module.exports = { sendWhatsAppMessage, InvalidWhatsAppRecipientError };

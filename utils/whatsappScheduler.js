@@ -1,16 +1,10 @@
 const cron = require('node-cron');
+const { saveMessage } = require('../services/whatsappInbox');
 const WashOrder = require('../models/WashOrder');
 const {
     sendWhatsAppMessage,
     InvalidWhatsAppRecipientError,
 } = require('../services/whatsappService');
-
-const maskPhone = (phone) => {
-    const digits = typeof phone === 'string'
-        ? phone.replace(/[^0-9\u0660-\u0669\u06f0-\u06f9]/g, '')
-        : '';
-    return digits.length > 4 ? `***${digits.slice(-4)}` : '***';
-};
 
 const startWhatsAppScheduler = () => {
     const configuredUrl = process.env.FRONTEND_URL;
@@ -144,23 +138,21 @@ const startWhatsAppScheduler = () => {
                     claimedOrder.whatsappSentAt = new Date();
 
                     await claimedOrder.save();
+                    try {
+                        await saveMessage({
+                            metaId: result.messages[0].id, phone: result.recipientPhone,
+                            at: claimedOrder.whatsappSentAt, type: 'template', direction: 'out',
+                            status: 'accepted',
+                            text: [basePackageDetails, addOnDetails, `${frontendUrl}/rating/${claimedOrder._id}`].join('\n'),
+                        });
+                    } catch {
+                        console.error('WhatsApp notification history write failed');
+                    }
 
-                    console.log(
-                        'WhatsApp notification accepted by API:',
-                        result.messages[0].id,
-                        'Order:',
-                        claimedOrder._id,
-                        'Recipient:',
-                        maskPhone(claimedOrder.phone)
-                    );
+                    console.log('WhatsApp notification accepted');
                 } catch (error) {
                     const invalidRecipient = error instanceof InvalidWhatsAppRecipientError;
-                    console.error(
-                        `WhatsApp failed for order ${order._id}:`,
-                        error.message,
-                        'Recipient:',
-                        maskPhone(claimedOrder?.phone)
-                    );
+                    console.error(invalidRecipient ? 'Invalid WhatsApp recipient' : 'WhatsApp notification failed');
 
                     await WashOrder.findOneAndUpdate(
                         {
@@ -180,7 +172,7 @@ const startWhatsAppScheduler = () => {
         } catch (error) {
             console.error(
                 'WhatsApp scheduler error:',
-                error.message
+                'Processing failed'
             );
         }
     });

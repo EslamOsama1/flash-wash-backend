@@ -19,6 +19,7 @@ const businessSettingRouter = require('./routes/businessSettingRoutes');
 const helperRouter = require('./routes/helperRoutes');
 
 app.use(cors());
+app.use('/api/v1/whatsapp', require('./routes/whatsappRoutes'));
 app.use(express.json());
 
 
