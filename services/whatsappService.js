@@ -57,7 +57,7 @@ const sendWhatsAppMessage = async (
                 to: phone,
                 type: 'template',
                 template: {
-                    name: 'flash_wash_completed_details',
+                    name: 'flash_wash_completed_detailsflash_wash_completed_details',
                     language: {
                         code: 'ar',
                     },
