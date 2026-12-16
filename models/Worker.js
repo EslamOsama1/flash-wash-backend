@@ -23,6 +23,9 @@ const workerSchema = new mongoose.Schema(
             select: false,
         },
 
+        // Missing on legacy records until the next password or status change.
+        sessionVersion: { type: Number, select: false },
+
         isActive: {
             type: Boolean,
             default: true,

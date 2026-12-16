@@ -1,3 +1,4 @@
+const activeWorker = require('../middleware/activeWorker');
 const express = require('express');
 
 const washOrderController = require('../controllers/washOrderController');
@@ -17,7 +18,7 @@ washOrderRouter
 
 washOrderRouter
     .route('/waiting')
-    .get(protect, requireAttendance, washOrderController.getWaitingOrders);
+    .get(protect, activeWorker, requireAttendance, washOrderController.getWaitingOrders);
 
 washOrderRouter
     .route('/history')
@@ -31,6 +32,7 @@ washOrderRouter
     .route('/:id/start')
     .post(
         protect,
+        activeWorker,
         requireAttendance,
         washOrderController.uploadBeforePhotos,
         washOrderController.startWash
@@ -40,7 +42,8 @@ washOrderRouter
     .route('/:id/finish')
     .post(
         protect,
-        requireAttendance,
+        activeWorker,
+        // A worker may need to finish an existing assignment after checkout.
         washOrderController.uploadAfterPhotos,
         washOrderController.finishWash
     );
@@ -65,7 +68,8 @@ washOrderRouter
 washOrderRouter.get(
     '/my-active-wash',
     protect,
-    requireAttendance,
+    activeWorker,
+    // Logout must be able to check the worker's own wash after checkout.
     washOrderController.getMyActiveWash
 );
 

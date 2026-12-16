@@ -1,4 +1,5 @@
 const Attendance = require('../models/Attendance');
+const workerTransition = require('../utils/workerTransition');
 const WashOrder = require('../models/WashOrder');
 const Worker = require('../models/Worker');
 const catchAsync = require('../utils/catchAsync');
@@ -53,6 +54,7 @@ const isTodayDayOff = (weeklyDaysOff = []) => {
     return weeklyDaysOff.includes(todayIndex);
 };
 
+/* Temporarily disabled: attendance location validation.
 const getDistanceInMeters = (
     latitude1,
     longitude1,
@@ -87,11 +89,17 @@ const getDistanceInMeters = (
     return earthRadius * c;
 };
 
-const isInsideAttendanceArea = (
+const validateAttendanceLocation = (
     latitude,
     longitude,
     businessSettings
 ) => {
+    if (typeof latitude === 'string' && latitude.trim()) latitude = Number(latitude);
+    if (typeof longitude === 'string' && longitude.trim()) longitude = Number(longitude);
+    if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+        !Number.isFinite(longitude) || Math.abs(longitude) > 180) {
+        throw new appError('Invalid location. Enable precise location and try again.', 400);
+    }
     const location = businessSettings.location;
 
     if (
@@ -112,11 +120,16 @@ const isInsideAttendanceArea = (
         location.longitude
     );
 
-    return {
-        isInside: distance <= businessSettings.attendanceRadius,
-        distance,
-    };
+    if (!(distance <= businessSettings.attendanceRadius)) {
+        // Round up only for display so a near miss never looks inside the radius.
+        throw new appError(
+            `Outside the attendance area. Distance: ${Math.ceil(distance * 10) / 10} m. Allowed: ${businessSettings.attendanceRadius} m.`,
+            400
+        );
+    }
 };
+
+*/
 
 exports.checkIn = catchAsync(async (req, res, next) => {
     const workerId = req.user.id;
@@ -184,37 +197,13 @@ exports.checkIn = catchAsync(async (req, res, next) => {
         );
     }
 
-    const { latitude, longitude } = req.body;
-
-    if (
-        latitude === undefined ||
-        longitude === undefined
-    ) {
-        return next(
-            new appError(
-                'Location is required to check in.',
-                400
-            )
-        );
+    /* Temporarily disabled: attendance location.
+    const { latitude, longitude } = req.body ?? {};
+    if (latitude === undefined || longitude === undefined) {
+        return next(new appError('Location is required to check in.', 400));
     }
-
-    // Check attendance area
-    const locationCheck = isInsideAttendanceArea(
-        Number(latitude),
-        Number(longitude),
-        businessSettings
-    );
-
-    if (!locationCheck.isInside) {
-        return next(
-            new appError(
-                `You are outside the attendance area. Distance: ${Math.round(
-                    locationCheck.distance
-                )} meters.`,
-                400
-            )
-        );
-    }
+    validateAttendanceLocation(latitude, longitude, businessSettings);
+    */
 
     const attendance = await Attendance.create({
         worker: workerId,
@@ -222,8 +211,7 @@ exports.checkIn = catchAsync(async (req, res, next) => {
 
         checkIn: {
             time: new Date(),
-            latitude: Number(latitude),
-            longitude: Number(longitude),
+            // latitude: Number(latitude), longitude: Number(longitude),
         },
     });
 
@@ -235,6 +223,12 @@ exports.checkIn = catchAsync(async (req, res, next) => {
         },
     });
 });
+
+const ensureNoActiveWash = async workerId => {
+    if (await WashOrder.exists({ worker: workerId, status: 'washing' })) {
+        throw new appError('يجب إنهاء عمليات الغسيل الجارية أولاً', 409);
+    }
+};
 
 exports.checkOut = catchAsync(async (req, res, next) => {
     const workerId = req.user.id;
@@ -271,60 +265,27 @@ exports.checkOut = catchAsync(async (req, res, next) => {
         );
     }
 
-    const { latitude, longitude } = req.body;
-
-    if (
-        latitude === undefined ||
-        longitude === undefined
-    ) {
-        return next(
-            new appError(
-                'Location is required to check out.',
-                400
-            )
-        );
+    await ensureNoActiveWash(workerId);
+    /* Temporarily disabled: attendance location.
+    const { latitude, longitude } = req.body ?? {};
+    if (latitude === undefined || longitude === undefined) {
+        return next(new appError('Location is required to check out.', 400));
     }
-
-    // Check attendance area
     const businessSettings = await BusinessSetting.findOne();
-
-    if (
-        !businessSettings ||
-        !businessSettings.location ||
-        !Number.isFinite(businessSettings.location.latitude) ||
-        !Number.isFinite(businessSettings.location.longitude)
-    ) {
-        return next(
-            new appError(
-                'Car wash location has not been configured by Admin',
-                500
-            )
-        );
+    if (!businessSettings) {
+        return next(new appError('Car wash location has not been configured by Admin', 500));
     }
+    validateAttendanceLocation(latitude, longitude, businessSettings);
+    */
 
-    const locationCheck = isInsideAttendanceArea(
-        Number(latitude),
-        Number(longitude),
-        businessSettings
-    );
-    if (!locationCheck.isInside) {
-        return next(
-            new appError(
-                `You are outside the attendance area. Distance: ${Math.round(
-                    locationCheck.distance
-                )} meters.`,
-                400
-            )
-        );
-    }
-
-    attendance.checkOut = {
-        time: new Date(),
-        latitude: Number(latitude),
-        longitude: Number(longitude),
-    };
-
-    await attendance.save();
+    await workerTransition(workerId, async () => {
+        await ensureNoActiveWash(workerId);
+        attendance.checkOut = {
+            time: new Date(),
+            // latitude: Number(latitude), longitude: Number(longitude),
+        };
+        await attendance.save();
+    });
 
     res.status(200).json({
         status: 'success',

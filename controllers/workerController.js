@@ -1,3 +1,5 @@
+const jwt = require('jsonwebtoken');
+const { lookupPhone } = require('../utils/workerPhone');
 const Worker = require('../models/Worker');
 const catchAsync = require('../utils/catchAsync');
 const appError = require('../utils/appError');
@@ -21,23 +23,13 @@ exports.createWorker = catchAsync(async (req, res, next) => {
         );
     }
 
-    const existingWorker = await Worker.findOne({ phone });
-
-    if (existingWorker) {
-        return next(
-            new appError(
-                'A worker with this phone number already exists',
-                400
-            )
-        );
-    }
-
     const worker = await Worker.create({
         name,
-        phone,
+        phone: await lookupPhone(phone),
         password,
     });
 
+    worker.password = undefined;
     res.status(201).json({
         status: 'success',
         data: {
@@ -104,28 +96,12 @@ exports.updateWorker = catchAsync(async (req, res, next) => {
         );
     }
 
-    if (phone && phone !== worker.phone) {
-        const existingWorker = await Worker.findOne({
-            phone,
-            _id: { $ne: worker._id },
-        });
-
-        if (existingWorker) {
-            return next(
-                new appError(
-                    'A worker with this phone number already exists',
-                    400
-                )
-            );
-        }
-    }
-
     if (name !== undefined) {
         worker.name = name;
     }
 
-    if (phone !== undefined) {
-        worker.phone = phone;
+    if (phone !== undefined && phone !== worker.phone) {
+        worker.phone = await lookupPhone(phone, { exclude: worker._id });
     }
 
     if (password !== undefined && password !== '') {
@@ -136,9 +112,13 @@ exports.updateWorker = catchAsync(async (req, res, next) => {
         worker.isActive = isActive;
     }
 
+    if (worker.isModified('password') || worker.isModified('isActive')) {
+        worker.$inc('sessionVersion', 1);
+    }
     await worker.save();
 
     worker.password = undefined;
+    worker.sessionVersion = undefined;
 
     res.status(200).json({
         status: 'success',
@@ -177,7 +157,7 @@ exports.loginWorker = catchAsync(async (req, res, next) => {
         password,
     } = req.body;
 
-    if (!phone || !password) {
+    if (typeof phone !== 'string' || !phone.trim() || typeof password !== 'string' || !password) {
         return next(
             new appError(
                 'Phone and password are required',
@@ -186,8 +166,7 @@ exports.loginWorker = catchAsync(async (req, res, next) => {
         );
     }
 
-    const worker = await Worker.findOne({ phone })
-        .select('+password');
+    const worker = await lookupPhone(phone, { login: true });
 
     if (!worker) {
         return next(
@@ -222,13 +201,15 @@ exports.loginWorker = catchAsync(async (req, res, next) => {
         );
     }
 
-    const token = createToken(worker._id, 'worker');
+    const token = createToken(worker._id, 'worker', worker.sessionVersion ?? 0);
+    worker.sessionVersion = undefined;
     worker.password = undefined;
 
     res.status(200).json({
         status: 'success',
         message: 'Worker logged in successfully',
         token,
+        expiresAt: jwt.decode(token).exp,
         data: {
             worker,
         },

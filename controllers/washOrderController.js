@@ -1,5 +1,7 @@
 const { checkoutIdentity, replayOrder } = require('../utils/checkout');
 const WashOrder = require('../models/WashOrder');
+const Attendance = require('../models/Attendance');
+const workerTransition = require('../utils/workerTransition');
 const catchAsync = require('../utils/catchAsync');
 const appError = require('../utils/appError')
 const Package = require('../models/Package');
@@ -769,18 +771,32 @@ exports.startWash = catchAsync(async (req, res, next) => {
         throw failedUpload.reason;
     }
 
-    const washOrder = await WashOrder.findOneAndUpdate(
-        eligibleOrder,
-        {
-            $set: {
+    let washOrder;
+    try {
+        washOrder = await workerTransition(req.user.id, async () => {
+            const stillOpen = await Attendance.exists({
+                _id: req.attendance._id,
                 worker: req.user.id,
-                beforePhotos: photos.map(photo => photo.secure_url),
-                startedAt: new Date(),
-                status: 'washing',
-            },
-        },
-        { returnDocument: 'after' }
-    );
+                'checkOut.time': { $exists: false },
+            });
+            if (!stillOpen) throw new appError('You must check in before starting a wash.', 403);
+            return WashOrder.findOneAndUpdate(
+                eligibleOrder,
+                {
+                    $set: {
+                        worker: req.user.id,
+                        beforePhotos: photos.map(photo => photo.secure_url),
+                        startedAt: new Date(),
+                        status: 'washing',
+                    },
+                },
+                { returnDocument: 'after' }
+            );
+        });
+    } catch (error) {
+        await cleanupPhotos();
+        throw error;
+    }
     if (!washOrder) {
         await cleanupPhotos();
         return next(unavailable);
@@ -811,7 +827,7 @@ exports.finishWash = catchAsync(async (req, res, next) => {
     }
 
     if (
-        washOrder.worker &&
+        !washOrder.worker ||
         washOrder.worker._id.toString() !== req.user.id.toString()
     ) {
         return next(
@@ -854,7 +870,17 @@ exports.finishWash = catchAsync(async (req, res, next) => {
 
     washOrder.whatsappNotificationStatus = 'pending';
 
-    await washOrder.save();
+    // Recheck ownership and status at write time after the image uploads.
+    washOrder.$where = { worker: washOrder.worker._id, status: 'washing' };
+    try {
+        await washOrder.save();
+    } catch (error) {
+        if (error instanceof mongoose.Error.DocumentNotFoundError ||
+            error instanceof mongoose.Error.VersionError) {
+            return next(new appError('This wash is no longer active or assigned to you.', 409));
+        }
+        throw error;
+    }
 
     res.status(200).json({
         status: 'success',

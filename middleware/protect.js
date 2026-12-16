@@ -29,6 +29,7 @@ exports.protect = catchAsync(async (req, res, next) => {
     req.user = {
         id: decoded.id,
         role: decoded.role,
+        sessionVersion: decoded.sessionVersion ?? 0,
     };
 
     next();

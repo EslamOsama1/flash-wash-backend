@@ -30,13 +30,19 @@ const sendErrorProd = (err, res) => {
 
 
 module.exports = (err, req, res, next) => {
+    if (['TokenExpiredError', 'JsonWebTokenError', 'NotBeforeError'].includes(err.name)) {
+        err = new appError('Session expired or invalid. Please sign in again.', 401);
+    }
+    if (err.code === 11000 && err.keyPattern?.phone) {
+        err = new appError('Phone number already in use', 409);
+    }
     err.statusCode = err.statusCode || 500;
     err.status = err.status || "error";
 
     if (process.env.NODE_ENV === "development") {
         sendErrorDev(err, res);
 
-    } else if (process.env.NODE_ENV === "production") {
+    } else {
         sendErrorProd(err, res)
     }
 }

@@ -1,10 +1,11 @@
 const jwt = require('jsonwebtoken');
 
-const createToken = (id, role) => {
+const createToken = (id, role, sessionVersion) => {
     return jwt.sign(
         {
             id,
             role,
+            ...(role === 'worker' && { sessionVersion }),
         },
         process.env.JWT_SECRET,
         {
