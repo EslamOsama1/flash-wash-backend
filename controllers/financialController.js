@@ -472,19 +472,34 @@ exports.getFinancialStats = catchAsync(async (req, res, next) => {
         ].revenue +=
             financials.packagePrice;
 
+        //------------------------------
+        // revenueByPackage[
+        //     packageName
+        // ].cost +=
+        //     financials.packageCost;
+
+
+        // revenueByPackage[
+        //     packageName
+        // ].profit +=
+        //     financials.packagePrice -
+        //     financials.packageCost;
+        //--------------------------------
+
+        const totalBasePackageCost =
+            financials.packageCost +
+            financials.workerCommission +
+            financials.cafeCommission;
 
         revenueByPackage[
             packageName
-        ].cost +=
-            financials.packageCost;
-
+        ].cost += totalBasePackageCost;
 
         revenueByPackage[
             packageName
         ].profit +=
             financials.packagePrice -
-            financials.packageCost;
-
+            totalBasePackageCost;
 
         revenueByPackage[
             packageName
