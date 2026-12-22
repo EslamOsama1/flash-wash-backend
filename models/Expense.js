@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 const expenseSchema = new mongoose.Schema(
     {
+        occurrence: { type: String, immutable: true },
         title: {
             type: String,
             required: [true, 'Expense title is required'],
@@ -43,6 +44,8 @@ const expenseSchema = new mongoose.Schema(
         timestamps: true,
     }
 );
+
+expenseSchema.index({ occurrence: 1 }, { unique: true, sparse: true });
 
 const Expense = mongoose.model('Expense', expenseSchema);
 

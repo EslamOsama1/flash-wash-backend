@@ -1,6 +1,7 @@
 const express = require('express');
 
 const {
+    enableMonthly, updateMonthly,
     createExpense,
     getAllExpenses,
     getExpense,
@@ -17,6 +18,9 @@ const router = express.Router();
 // All expense routes require admin authentication
 router.use(protect);
 router.use(restrictTo('admin'));
+
+router.post('/:id/monthly', enableMonthly);
+router.patch('/:id/monthly', updateMonthly);
 
 // Create expense
 router.post('/', createExpense);

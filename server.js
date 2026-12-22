@@ -14,6 +14,7 @@ mongoose.connect(DB)
         if (process.env.WHATSAPP_SCHEDULER_ENABLED === 'true') {
             startWhatsAppScheduler();
         }
+        require('./utils/monthlyExpenses').start();
         app.listen(PORT, () => {
             console.log(`Server running on port ${PORT}`)
         })

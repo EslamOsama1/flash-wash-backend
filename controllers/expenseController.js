@@ -1,3 +1,4 @@
+const monthly = require('../utils/monthlyExpenses');
 const Expense = require('../models/Expense');
 const catchAsync = require('../utils/catchAsync');
 const appError = require('../utils/appError');
@@ -9,13 +10,20 @@ const appError = require('../utils/appError');
 exports.createExpense = catchAsync(async (req, res, next) => {
     const { title, category, amount, date, description } = req.body;
 
-    const expense = await Expense.create({
+    const fields = {
         title,
         category,
         amount,
         date,
         description,
-    });
+    };
+    const expense = req.body.recurrence !== undefined
+        ? await Expense.db.transaction(async session => {
+            const source = await new Expense(fields).save({ session });
+            await monthly.enable(source, req.body.recurrence || {}, session);
+            return source;
+        })
+        : await Expense.create(fields);
 
     res.status(201).json({
         status: 'success',
@@ -40,6 +48,8 @@ exports.getAllExpenses = catchAsync(async (req, res, next) => {
         results: expenses.length,
         data: {
             expenses,
+            rules: await monthly.Rule.find({ cancelledAt: null }),
+            stoppedSources: await monthly.Rule.distinct('_id', { cancelledAt: { $ne: null } }),
         },
     });
 });
@@ -101,17 +111,19 @@ exports.updateExpense = catchAsync(async (req, res, next) => {
 // Delete Expense
 // ==========================================
 
-exports.deleteExpense = catchAsync(async (req, res, next) => {
-    const expense = await Expense.findByIdAndDelete(
-        req.params.id
-    );
+exports.deleteExpense = catchAsync(async (req, res) => {
+    await monthly.deleteExpense(req.params.id, req.query.stopRule);
+    res.status(204).end();
+});
 
-    if (!expense) {
-        return next(new appError('Expense not found', 404));
-    }
+exports.enableMonthly = catchAsync(async (req, res) => {
+    const source = await Expense.findById(req.params.id);
+    if (!source) throw new appError('Expense not found', 404);
+    const rule = await monthly.enable(source, req.body || {});
+    res.status(201).json({ status: 'success', data: { rule } });
+});
 
-    res.status(204).json({
-        status: 'success',
-        data: null,
-    });
+exports.updateMonthly = catchAsync(async (req, res) => {
+    await monthly.processRule(req.params.id, req.body || {});
+    res.json({ status: 'success' });
 });
