@@ -28,6 +28,9 @@ const packageSchema = new mongoose.Schema(
             default: 0,
         },
 
+        workerCommission: { type: Number, default: 0, required: true, min: 0, validate: Number.isFinite },
+        cafeCommission: { type: Number, default: 0, required: true, min: 0, validate: Number.isFinite },
+
         duration: {
             type: Number,
             required: [true, 'Package duration is required'],

@@ -57,6 +57,9 @@ const washOrderSchema = new mongoose.Schema(
                     min: 0,
                 },
 
+                workerCommission: { type: Number, min: 0, default: 0 },
+                cafeCommission: { type: Number, min: 0, default: 0 },
+
                 cost: {
                     type: Number,
                     required: true,

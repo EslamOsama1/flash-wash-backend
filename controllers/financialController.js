@@ -134,6 +134,10 @@ exports.getFinancialStats = catchAsync(async (req, res, next) => {
             : [];
     };
 
+    // Legacy snapshots have no commission fields. Their entire commission belongs to the base.
+    const getAddOnCommission = (item) =>
+        (Number(item?.workerCommission) || 0) + (Number(item?.cafeCommission) || 0);
+
     const getAddOnRevenue = (order) => {
 
         return getAddOns(order).reduce(
@@ -472,24 +476,14 @@ exports.getFinancialStats = catchAsync(async (req, res, next) => {
         ].revenue +=
             financials.packagePrice;
 
-        //------------------------------
-        // revenueByPackage[
-        //     packageName
-        // ].cost +=
-        //     financials.packageCost;
-
-
-        // revenueByPackage[
-        //     packageName
-        // ].profit +=
-        //     financials.packagePrice -
-        //     financials.packageCost;
-        //--------------------------------
-
-        const totalBasePackageCost =
-            financials.packageCost +
-            financials.workerCommission +
-            financials.cafeCommission;
+        // Order totals already include add-ons. Only split costs for item profitability.
+        const addOnCommissions = getAddOns(order).reduce(
+            (sum, item) => sum + getAddOnCommission(item), 0
+        );
+        const baseCommissions = financials.workerCommission + financials.cafeCommission
+            - addOnCommissions;
+        const totalBasePackageCost = financials.packageCost +
+            (addOnCommissions ? Number(baseCommissions.toFixed(2)) : baseCommissions);
 
         revenueByPackage[
             packageName
@@ -541,7 +535,7 @@ exports.getFinancialStats = catchAsync(async (req, res, next) => {
 
 
             const addOnCost =
-                Number(addOn?.cost) || 0;
+                (Number(addOn?.cost) || 0) + getAddOnCommission(addOn);
 
 
             if (

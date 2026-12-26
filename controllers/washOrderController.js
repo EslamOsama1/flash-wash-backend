@@ -85,6 +85,17 @@ exports.getMyActiveWash = catchAsync(async (req, res, next) => {
     });
 });
 
+function combinedCommission(field, settings, base, addOns) {
+    const general = settings[field] ?? 0;
+    const extra = addOns.reduce(
+        (sum, item) => sum + (item[field] ?? 0),
+        base[field] ?? 0
+    );
+    if (!extra) return general;
+    // Add decimal amounts without storing floating-point noise in the snapshot.
+    return Number((general + extra).toFixed(2));
+}
+
 exports.createWashOrder = catchAsync(async (req, res, next) => {
     const {
         customerName,
@@ -193,9 +204,11 @@ exports.createWashOrder = catchAsync(async (req, res, next) => {
             name: addOn.name,
             price: addOn.price,
             cost: addOn.cost,
+            workerCommission: addOn.workerCommission ?? 0,
+            cafeCommission: addOn.cafeCommission ?? 0,
         })),
-        workerCommission: businessSettings.workerCommission,
-        cafeCommission: businessSettings.cafeCommission,
+        workerCommission: combinedCommission('workerCommission', businessSettings, basePackage, addOnPackages),
+        cafeCommission: combinedCommission('cafeCommission', businessSettings, basePackage, addOnPackages),
 
         totalPrice,
     };

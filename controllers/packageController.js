@@ -7,12 +7,30 @@ const {
     deleteCloudinaryImage,
 } = require('../utils/cloudinary');
 
+function normalizeCommissions(data) {
+    for (const field of ['workerCommission', 'cafeCommission']) {
+        const value = data[field];
+        if (value !== undefined) {
+            const numeric = typeof value === 'number' ||
+                (typeof value === 'string' && /^(?:\d+\.?\d*|\.\d+)$/.test(value.trim()));
+            const amount = numeric ? Number(value) : NaN;
+            if (!Number.isFinite(amount) || amount < 0 ||
+                amount !== Number(amount.toFixed(2))) {
+                throw new appError(field + ' must be a non-negative amount with at most two decimal places', 400);
+            }
+            data[field] = amount;
+        }
+    }
+}
+
 // =========================
 // CREATE PACKAGE
 // =========================
 
 exports.createPackage = catchAsync(async (req, res, next) => {
     const packagePayload = { ...req.body };
+
+    normalizeCommissions(packagePayload);
 
     // Upload package image if provided
     if (req.file) {
@@ -59,9 +77,11 @@ exports.updatePackage = catchAsync(async (req, res, next) => {
     // Use the dedicated image endpoint instead.
     const { image, ...updateData } = req.body;
 
+    normalizeCommissions(updateData);
+
     const updatedPackage = await Package.findByIdAndUpdate(
         req.params.id,
-        updateData,
+        { $set: updateData },
         {
             new: true,
             runValidators: true,
